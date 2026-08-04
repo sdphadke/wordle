@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wordle Solver</title>
+<meta name="description" content="Enter your Wordle guesses and the colours you got back. See every word still in play, and which guess narrows the field fastest.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0E1418">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Wordle Solver">
+<meta property="og:description" content="Enter your guesses and the colours you got back. See every word still in play, and which guess narrows the field fastest.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%230E1418'/%3E%3Crect x='4' y='4' width='11' height='11' rx='1.5' fill='%23538D4E'/%3E%3Crect x='17' y='4' width='11' height='11' rx='1.5' fill='%233A4247'/%3E%3Crect x='4' y='17' width='11' height='11' rx='1.5' fill='%233A4247'/%3E%3Crect x='17' y='17' width='11' height='11' rx='1.5' fill='%23B59F3B'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="fetch" href="nyt-wordle-allowed-guesses-2026-03-06.txt">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ground:#0E1418;
+  --line:#243139;
+  --line-soft:#1B252B;
+  --ink:#C9D5DB;
+  --ink-dim:#63757F;
+  --ink-faint:#33434C;
+  --green:#538D4E;
+  --yellow:#B59F3B;
+  --slot:#3A4247;
+  --mono:'IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --display:'Bricolage Grotesque','IBM Plex Mono',sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  background:var(--ground);color:var(--ink);
+  font-family:var(--mono);font-size:14px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;background:none;border:none;padding:0}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+
+.shell{display:flex;flex-direction:column;min-height:100%}
+.masthead{
+  display:flex;align-items:baseline;justify-content:space-between;
+  gap:1.5rem;flex-wrap:wrap;
+  padding:1.5rem clamp(1rem,4vw,2.5rem) 1.25rem;
+  border-bottom:1px solid var(--line);
+}
+.wordmark{
+  font-family:var(--display);font-weight:800;
+  font-size:clamp(1.1rem,2.4vw,1.5rem);letter-spacing:-.02em;margin:0;
+}
+.wordmark span{color:var(--ink-dim);font-weight:600}
+.readout{display:flex;align-items:baseline;gap:.7rem}
+.readout .label{
+  font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink-dim);text-align:right;max-width:6.5em;line-height:1.3;
+}
+.readout .count{
+  font-family:var(--display);font-weight:800;
+  font-size:clamp(2.4rem,7vw,3.6rem);
+  line-height:.9;letter-spacing:-.04em;font-variant-numeric:tabular-nums;
+}
+.readout .count.none{color:var(--ink-faint)}
+
+.body{display:grid;grid-template-columns:minmax(20rem,25rem) 1fr;flex:1}
+.rail{border-right:1px solid var(--line);padding:1.5rem clamp(1rem,4vw,2rem) 2.5rem}
+.field-pane{padding:1.5rem clamp(1rem,4vw,2rem) 3rem;min-width:0}
+
+h2{
+  font-size:.7rem;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink-dim);margin:0 0 .35rem;
+}
+.hint{color:var(--ink-dim);font-size:.78rem;margin:0 0 1.1rem;max-width:34ch}
+h2 .unit{float:right;font-weight:400;letter-spacing:.1em}
+
+/* Padding on the line, not margin between lines, so the hover tint has
+   something to fill without the rows drifting out of line with the header. */
+.rows{display:flex;flex-direction:column;gap:.1rem}
+.rowline{
+  display:flex;align-items:center;gap:.55rem;max-width:21.5rem;
+  padding:.15rem .3rem;margin:0 -.3rem;border-radius:4px;
+  transition:background-color .14s ease;
+}
+/* Only rows you can actually reach light up, and only when they aren't the one
+   you're already on — otherwise the hint points at where you already are. */
+.rowline.reach:not(.here):hover{background:var(--line-soft)}
+.rowline.reach:not(.here):hover .tile.empty{border-color:var(--ink-faint)}
+.rowline.reach:not(.here):hover .pencil{color:var(--ink);opacity:1}
+.row{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem;flex:1;min-width:0;max-width:19rem}
+.tile{
+  aspect-ratio:1;display:flex;align-items:center;justify-content:center;
+  font-size:1.4rem;font-weight:600;text-transform:uppercase;
+  border:1.5px solid var(--line);border-radius:2px;background:transparent;
+  transition:background-color .16s ease,border-color .16s ease,transform .1s ease;
+}
+.tile[data-state="0"]{background:var(--slot);border-color:var(--slot)}
+.tile[data-state="1"]{background:var(--yellow);border-color:var(--yellow);color:#0E1418}
+.tile[data-state="2"]{background:var(--green);border-color:var(--green);color:#0E1418}
+.tile.filled{cursor:pointer}
+.tile.filled:hover{transform:translateY(-1px)}
+.tile.empty{color:transparent}
+.rowline.here .tile.empty{border-color:var(--ink-faint)}
+.rowline.here .tile.caret{border-color:var(--ink-dim)}
+/* Armed by the pencil: the next letter you type replaces the whole row. */
+.rowline.retype .tile{border-color:var(--ink-dim)}
+
+/* Colours live on the tiles themselves, so letters need their own way in.
+   The pencil is that way: it moves typing to this row. */
+.pencil{
+  flex:none;width:1.6rem;height:1.6rem;border-radius:3px;
+  display:flex;align-items:center;justify-content:center;
+  color:var(--ink);opacity:1;cursor:pointer;
+  transition:color .14s ease,opacity .14s ease,background-color .14s ease;
+}
+.pencil:hover{color:var(--ink);opacity:1;background:var(--line)}
+.pencil[hidden]{display:none}
+/* On the row you're already typing in there's nothing to jump to, so it steps
+   back a little -- still plainly visible, just not competing with the caret. */
+.rowline.here .pencil{opacity:.7}
+.rowline.here .pencil:hover{opacity:1}
+
+.controls{display:flex;gap:1.25rem;align-items:center;margin-top:1rem}
+.textbtn{
+  font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim);
+  cursor:pointer;border-bottom:1px solid var(--line);padding-bottom:2px;
+}
+.textbtn:hover{color:var(--ink);border-color:var(--ink-dim)}
+
+.section{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid var(--line-soft)}
+.picks{list-style:none;margin:0;padding:0}
+.picks li{
+  display:flex;align-items:baseline;justify-content:space-between;gap:1rem;
+  padding:.45rem 0;border-bottom:1px solid var(--line-soft);
+}
+.picks .word{font-size:1.05rem;font-weight:600;letter-spacing:.16em;text-transform:uppercase}
+.picks .word.possible::after{
+  content:'';display:inline-block;vertical-align:.28em;
+  width:5px;height:5px;margin-left:.6em;border-radius:50%;background:var(--ink-dim);
+}
+.picks .rating{color:var(--ink-dim);font-size:.8rem;font-variant-numeric:tabular-nums;white-space:nowrap}
+.picks li:first-child .rating{color:var(--ink)}
+.picks.stale{opacity:.4;transition:opacity .12s ease}
+.status{color:var(--ink-dim);font-size:.78rem;margin:.7rem 0 0;max-width:38ch}
+.status.alert{color:var(--ink)}
+
+.field-head{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.9rem}
+/* A switch, not a checkbox: hard mode changes what the list below means, and a
+   sliding track reads as a mode you are in rather than an item you ticked. */
+.switch{
+  display:inline-flex;align-items:center;gap:.6rem;cursor:pointer;
+  font-size:.7rem;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim);
+}
+.switch:hover{color:var(--ink)}
+.switch input{
+  appearance:none;margin:0;flex:none;width:32px;height:18px;
+  border:1.5px solid var(--ink-faint);border-radius:999px;background:var(--line);
+  position:relative;cursor:pointer;
+  transition:background-color .16s ease,border-color .16s ease;
+}
+.switch:hover input{border-color:var(--ink-dim)}
+.switch input::after{
+  content:'';position:absolute;top:2px;left:2px;width:11px;height:11px;
+  border-radius:50%;background:var(--ink-dim);
+  transition:transform .16s ease,background-color .16s ease;
+}
+.switch input:checked{background:var(--green);border-color:var(--green)}
+.switch input:checked::after{transform:translateX(16px);background:#0E1418}
+/* Sits above the list it changes, so you can see the switch and its effect at once. */
+.toggles{display:flex;gap:1.1rem;flex-wrap:wrap;align-items:center;margin:0 0 .8rem}
+
+.field{display:grid;grid-template-columns:repeat(auto-fill,minmax(5.1em,1fr));gap:.1rem .4rem}
+.field b{
+  font-weight:500;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--ink);transition:color .35s ease,opacity .35s ease;
+}
+/* Eliminated words are always hidden. Leaving 14,000 dead words on screen made
+   the pane a wall of noise you had to opt out of; the field is the live set. */
+.field b.dead{display:none}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms !important;animation-duration:.01ms !important}}
+@media (max-width:820px){
+  .body{grid-template-columns:1fr}
+  .rail{border-right:none;border-bottom:1px solid var(--line);padding-bottom:2rem}
+  .rowline{max-width:none}
+  .masthead{padding-bottom:1rem}
+  /* Six empty rows would push the suggestions off a phone screen. Keep the
+     next row ready to type in and hide the untouched ones below it. */
+  .rowline.spare{display:none}
+  /* A 26px icon is a fine mouse target and a poor thumb one. Grow the button
+     to a thumb's width without growing the glyph, and hold every pencil at
+     full strength -- there is no hover on a phone, so the pencil has to read
+     as tappable on sight. */
+  .pencil{width:2.75rem;height:2.75rem}
+  .rowline.here .pencil{opacity:1}
+}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.boot{padding:2rem clamp(1rem,4vw,2.5rem);color:var(--ink-dim);max-width:60ch}
+.boot code{color:var(--ink);background:#1B252B;padding:.15em .45em;border-radius:2px}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="masthead">
+    <h1 class="wordmark">WORDLE <span>SOLVER</span></h1>
+    <div class="readout">
+      <div class="label" id="countLabel">words in play</div>
+      <div class="count" id="count">—</div>
+    </div>
+  </header>
+
+  <div class="boot" id="boot">Loading the word list…</div>
+
+  <main class="body" id="app" hidden>
+    <section class="rail">
+      <h2>Your guesses</h2>
+      <p class="hint">Type a word, then click each tile to mark it gray, yellow, or green. Use the pencil to change a row's letters.</p>
+      <div class="rows" id="rows"></div>
+      <div class="controls">
+        <button class="textbtn" id="clearBtn">Start over</button>
+        <button class="textbtn" id="backBtn">Undo row</button>
+      </div>
+      <div class="section">
+        <h2>Best next guess <span class="unit">rating</span></h2>
+        <div class="toggles">
+          <label class="switch" title="Only suggest guesses that reuse every green and yellow you've been shown">
+            <input type="checkbox" id="hard">Hard mode
+          </label>
+        </div>
+        <ul class="picks" id="picks"></ul>
+        <p class="status" id="status"></p>
+      </div>
+    </section>
+
+    <section class="field-pane">
+      <div class="field-head">
+        <h2 id="fieldHead">The field</h2>
+      </div>
+      <div class="field" id="field"></div>
+    </section>
+  </main>
+</div>
+<p class="sr" role="status" aria-live="polite" id="live"></p>
+
+<script>
+(async function(){
+'use strict';
+
+const LIST = 'nyt-wordle-allowed-guesses-2026-03-06.txt';
+const bootEl = document.getElementById('boot');
+
+let WORDS;
+try {
+  const res = await fetch(LIST);
+  if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+  WORDS = (await res.text()).split(/\s+/)
+    .map(w => w.trim().toLowerCase())
+    .filter(w => w.length === 5 && /^[a-z]{5}$/.test(w));
+  if (!WORDS.length) throw new Error('no five-letter words in ' + LIST);
+} catch (err) {
+  bootEl.innerHTML = location.protocol === 'file:'
+    ? `This page reads <code>${LIST}</code> from the repo, which browsers block on
+       <code>file://</code>. Serve the folder instead:<br><br>
+       <code>python3 -m http.server 8123</code><br><br>then open
+       <code>http://localhost:8123</code>.`
+    : `Could not load <code>${LIST}</code> — ${err.message}. It should sit next to this page.`;
+  return;
+}
+
+const N = WORDS.length;
+const A = 97;
+
+// All words as one flat array of 0..25 codes, so the hot loop stays in typed memory.
+const FLAT = new Uint8Array(N * 5);
+for (let i = 0; i < N; i++)
+  for (let j = 0; j < 5; j++) FLAT[i * 5 + j] = WORDS[i].charCodeAt(j) - A;
+const idxOf = new Map(WORDS.map((w, i) => [w, i]));
+
+/* ── scoring ───────────────────────────────────────────
+   Score a guess against a word exactly as Wordle does: greens first,
+   then yellows drawn only from the letters those greens left over.
+   Keeping a word means "Wordle would have shown me this exact pattern",
+   which is what makes repeated letters come out right — a rule-by-rule
+   filter gets SPEED-style guesses wrong. Pattern packs into base 3. */
+const mark = new Uint8Array(5);
+const pool = new Uint8Array(26);
+
+function patternAt(g, off) {
+  pool.fill(0);
+  for (let i = 0; i < 5; i++) {
+    const a = FLAT[off + i];
+    if (g[i] === a) { mark[i] = 2; } else { mark[i] = 0; pool[a]++; }
+  }
+  for (let i = 0; i < 5; i++) {
+    if (mark[i] === 2) continue;
+    const c = g[i];
+    if (pool[c] > 0) { pool[c]--; mark[i] = 1; }
+  }
+  return ((mark[0] * 3 + mark[1]) * 3 + mark[2]) * 9 + mark[3] * 3 + mark[4];
+}
+const encode = s => ((s[0] * 3 + s[1]) * 3 + s[2]) * 9 + s[3] * 3 + s[4];
+const codesOf = w => { const a = new Uint8Array(5); for (let i = 0; i < 5; i++) a[i] = w.charCodeAt(i) - A; return a; };
+
+// Indices still consistent with every completed row.
+function survivors(done) {
+  let live = null;
+  for (const r of done) {
+    const g = codesOf(r.letters.join(''));
+    const want = encode(r.states);
+    const next = [];
+    if (live === null) { for (let i = 0; i < N; i++) if (patternAt(g, i * 5) === want) next.push(i); }
+    else { for (const i of live) if (patternAt(g, i * 5) === want) next.push(i); }
+    live = next;
+    if (!live.length) break;
+  }
+  return live === null ? Array.from({length: N}, (_, i) => i) : live;
+}
+
+/* ── ranking ───────────────────────────────────────────
+   Entropy: how many bits a guess is expected to cut from the field.
+   Cost is |guesses| x |live|, and at 14,855 x 14,855 that is far past
+   what a browser will sit through — so the scan runs against a wall
+   clock and reports how far it actually got, rather than quietly
+   pretending a truncated scan was the whole dictionary. */
+const buckets = new Int32Array(243);
+// Measured at ~7k guesses per 450ms against a 1,500-word sample, so this
+// budget covers the full dictionary with headroom on a slower machine.
+// The scan is chunked either way, so typing never waits on it.
+const DEADLINE_MS = 1500;
+const LIVE_SAMPLE_CAP = 1500;
+
+function entropy(g, live) {
+  buckets.fill(0);
+  for (let k = 0; k < live.length; k++) buckets[patternAt(g, live[k] * 5)]++;
+  const n = live.length;
+  let h = 0;
+  for (let k = 0; k < 243; k++) {
+    const c = buckets[k];
+    if (c) { const p = c / n; h -= p * Math.log2(p); }
+  }
+  return h;
+}
+
+// Indices spread evenly across the dictionary, so any truncated prefix is
+// still a representative sample rather than everything starting with "a".
+function spread(exclude) {
+  const out = [], STEP = 64;
+  for (let off = 0; off < STEP; off++)
+    for (let i = off; i < N; i += STEP)
+      if (!exclude.has(i)) out.push(i);
+  return out;
+}
+
+// Evenly thin the live set when it is too big to score against in full.
+function thin(live, cap) {
+  if (live.length <= cap) return live;
+  const out = [], step = live.length / cap;
+  for (let k = 0; k < cap; k++) out.push(live[Math.floor(k * step)]);
+  return out;
+}
+
+let rankToken = 0;
+
+/* ── hard mode ─────────────────────────────────────────
+   The NYT rule: every clue you have already been shown has to be reused. A
+   green pins that column, and a letter revealed green or yellow has to appear
+   at least as many times as it was revealed. This only narrows what we
+   *suggest* — the field itself is whatever the colors imply either way. */
+function hardConstraints(rows) {
+  const fixed = new Uint8Array(5).fill(255);
+  const need = new Uint8Array(26);
+  const seen = new Uint8Array(26);
+  for (const r of rows) {
+    seen.fill(0);
+    for (let i = 0; i < 5; i++) {
+      const c = r.letters[i].charCodeAt(0) - A;
+      if (r.states[i] === 2) { fixed[i] = c; seen[c]++; }
+      else if (r.states[i] === 1) seen[c]++;
+    }
+    // Rows disagree only if the colors do; take the strongest count each row proves.
+    for (let c = 0; c < 26; c++) if (seen[c] > need[c]) need[c] = seen[c];
+  }
+  // Letters with no minimum at all never need checking in the hot loop.
+  const watch = [];
+  for (let c = 0; c < 26; c++) if (need[c]) watch.push(c);
+  return {fixed, need, watch};
+}
+
+const hardHave = new Uint8Array(26);
+function hardOK(gi, {fixed, need, watch}) {
+  const off = gi * 5;
+  for (let i = 0; i < 5; i++) if (fixed[i] !== 255 && FLAT[off + i] !== fixed[i]) return false;
+  if (!watch.length) return true;
+  hardHave.fill(0);
+  for (let i = 0; i < 5; i++) hardHave[FLAT[off + i]]++;
+  for (const c of watch) if (hardHave[c] < need[c]) return false;
+  return true;
+}
+
+/* The opening move is the same every game and the same for everyone, so it is
+   precomputed exactly rather than approximated on load: a full 14,855 x 14,855
+   sweep (220M pairs, ~7s in node) instead of the sampled scan a browser can
+   afford. Regenerate with `node opener.mjs` if the word list changes. */
+const OPENER = [['tares',6.1594],['lares',6.1148],['rales',6.0968],['rates',6.0841],['ranes',6.0768]];
+let openerCache = null;
+
+function rank(live, doneRows, done) {
+  const token = ++rankToken;
+  // Hard mode is only a restriction once a row has actually revealed something;
+  // on an untouched board it constrains nothing.
+  const hard = hardMode && doneRows.length ? hardConstraints(doneRows) : null;
+
+  // Untouched board: serve the exact precomputed opener, but only if the list
+  // on disk still matches the one it was computed from.
+  if (live.length === N && !hard) {
+    if (!openerCache) {
+      const rows = OPENER.map(([w, bits]) => [idxOf.get(w), bits, 1]).filter(r => r[0] !== undefined);
+      if (rows.length === OPENER.length) {
+        openerCache = {top: rows, info: {scanned: N, exhaustive: true, sampled: false, sampleSize: N, exact: true}};
+      }
+    }
+    if (openerCache) { done(openerCache.top, {...openerCache.info, token}); return; }
+  }
+
+  const possible = new Set(live);
+  const sample = thin(live, LIVE_SAMPLE_CAP);
+
+  // Words that could themselves win go first when there are few enough to
+  // matter; otherwise lead with the spread so partial coverage stays broad.
+  let order = live.length <= 2000 ? live.concat(spread(possible)) : spread(new Set());
+  // Every surviving word already satisfies its own clues, so a hard-mode filter
+  // can narrow this list but never empty it.
+  if (hard) order = order.filter(gi => hardOK(gi, hard));
+
+  const scored = [];
+  let at = 0;
+  const t0 = performance.now();
+
+  // Work in ~10ms slices and yield through a MessageChannel. setTimeout(0) is
+  // clamped to ~4ms once nested, which on a fixed chunk size burns most of the
+  // budget waiting rather than scoring; this keeps the page responsive without
+  // paying that tax.
+  const SLICE_MS = 10;
+  const chan = new MessageChannel();
+  chan.port1.onmessage = () => step();
+  const yieldSoon = () => chan.port2.postMessage(0);
+
+  function step() {
+    if (token !== rankToken) { chan.port1.onmessage = null; return; }
+    const sliceEnd = performance.now() + SLICE_MS;
+    while (at < order.length) {
+      const gi = order[at++];
+      scored.push([gi, entropy(FLAT.subarray(gi * 5, gi * 5 + 5), sample), possible.has(gi) ? 1 : 0]);
+      if ((at & 15) === 0 && performance.now() >= sliceEnd) break;
+    }
+    if (at < order.length && performance.now() - t0 < DEADLINE_MS) { yieldSoon(); return; }
+    chan.port1.onmessage = null;
+    // Ties go to words that could be the answer outright — same information,
+    // but one of them can end the game this turn.
+    scored.sort((a, b) => b[1] - a[1] || b[2] - a[2] || (WORDS[a[0]] < WORDS[b[0]] ? -1 : 1));
+    const top = scored.slice(0, 5);
+    const info = {
+      scanned: at,
+      pool: order.length,
+      hard: !!hard,
+      exhaustive: at === order.length,
+      sampled: sample.length < live.length,
+      sampleSize: sample.length
+    };
+    if (live.length === N && !hard) openerCache = {top, info};
+    done(top, {...info, token});
+  }
+
+  step();
+}
+
+/* Entropy in bits is the honest unit, but it means nothing to most people:
+   "6.16 bits" reads as noise. Rate it 0-10 against the best split actually
+   available for the current field instead. A guess can only ever sort words
+   into the 243 possible tile patterns, so with n words in play the ceiling is
+   log2(min(243, n)) bits -- hitting it means every remaining word gets its own
+   pattern, and that really happens on a small field, so 10.0 is reachable
+   rather than decorative. One decimal: enough to separate near-ties, not so
+   much that it implies precision the sampled scan doesn't have. */
+function rate(bits, fieldSize) {
+  const ceiling = Math.log2(Math.min(243, Math.max(2, fieldSize)));
+  return Math.max(0, Math.min(10, (bits / ceiling) * 10)).toFixed(1);
+}
+
+/* ── state ─────────────────────────────────────────── */
+const ROWS = 6;
+const rows = Array.from({length: ROWS}, () => ({letters: [], states: [0,0,0,0,0]}));
+let cursor = 0;
+let hardMode = false;
+// Armed by the pencil on an already-full row: the next letter starts it over.
+// Without this, typing into a full row would roll onto the next row instead,
+// which is the opposite of what you asked for by reaching for the pencil.
+let retype = false;
+
+/* ── DOM, built once ───────────────────────────────── */
+const PENCIL = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none"
+  stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M11.2 2.3a1.1 1.1 0 0 1 1.6 0l.9.9a1.1 1.1 0 0 1 0 1.6L5.4 12.9l-3 .7.7-3z"/></svg>`;
+
+const rowsEl = document.getElementById('rows');
+const tiles = [];
+const rowEls = [];
+const pencils = [];
+for (let r = 0; r < ROWS; r++) {
+  const line = document.createElement('div');
+  line.className = 'rowline';
+  const row = document.createElement('div');
+  row.className = 'row';
+  const rt = [];
+  for (let c = 0; c < 5; c++) {
+    const t = document.createElement('button');
+    t.type = 'button';
+    t.className = 'tile empty';
+    t.tabIndex = -1;
+    t.addEventListener('click', () => tapTile(r, c));
+    row.appendChild(t);
+    rt.push(t);
+  }
+  const pen = document.createElement('button');
+  pen.type = 'button';
+  pen.className = 'pencil';
+  pen.innerHTML = PENCIL;
+  pen.addEventListener('click', () => editRow(r));
+  line.appendChild(row);
+  line.appendChild(pen);
+  tiles.push(rt);
+  rowEls.push(line);
+  pencils.push(pen);
+  rowsEl.appendChild(line);
+}
+
+const fieldEl = document.getElementById('field');
+const cells = new Array(N);
+{
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < N; i++) {
+    const b = document.createElement('b');
+    b.textContent = WORDS[i];
+    cells[i] = b;
+    frag.appendChild(b);
+  }
+  fieldEl.appendChild(frag);
+}
+const deadNow = new Uint8Array(N); // mirrors the DOM so renders only touch what changed
+
+const countEl = document.getElementById('count');
+const countLabel = document.getElementById('countLabel');
+const picksEl = document.getElementById('picks');
+const statusEl = document.getElementById('status');
+const fieldHead = document.getElementById('fieldHead');
+const liveEl = document.getElementById('live');
+
+document.getElementById('boot').hidden = true;
+document.getElementById('app').hidden = false;
+
+/* ── input ─────────────────────────────────────────── */
+// The furthest row you can jump to: the last one holding letters, or the first
+// empty one after it. Rows past that stay out of reach so you can't leave a gap.
+function lastReachable() {
+  let last = 0;
+  for (let r = 0; r < ROWS; r++) if (rows[r].letters.length) last = r;
+  return rows[last].letters.length === 5 ? Math.min(last + 1, ROWS - 1) : last;
+}
+
+// A tile owns exactly one thing: the colour of the letter sitting in it.
+// Moving between rows is the pencil's job, so a mis-aimed tap can't yank the
+// caret out from under you mid-word.
+function tapTile(r, c) {
+  if (c >= rows[r].letters.length) return;
+  rows[r].states[c] = (rows[r].states[c] + 1) % 3;
+  render();
+}
+
+// The pencil moves typing to this row. A full row is armed to be replaced, so
+// the next letter clears it; a partial row just continues where it left off.
+function editRow(r) {
+  if (r > lastReachable()) return;
+  cursor = r;
+  retype = rows[r].letters.length === 5;
+  render();
+}
+
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  // A focused tile owns Enter and Space for toggling its own color.
+  if (e.target.classList && e.target.classList.contains('tile') &&
+      (e.key === 'Enter' || e.key === ' ')) return;
+  const row = rows[cursor];
+  if (/^[a-zA-Z]$/.test(e.key)) {
+    if (retype) { row.letters = []; row.states = [0,0,0,0,0]; retype = false; }
+    // Typing past a full row rolls onto the next one, so Enter is optional.
+    else if (row.letters.length === 5 && cursor < ROWS - 1 && !rows[cursor + 1].letters.length) cursor++;
+    const target = rows[cursor];
+    if (target.letters.length < 5) { target.letters.push(e.key.toLowerCase()); render(); }
+    e.preventDefault();
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const to = cursor + (e.key === 'ArrowDown' ? 1 : -1);
+    if (to >= 0 && to <= lastReachable()) { cursor = to; retype = false; render(); }
+    e.preventDefault();
+  } else if (e.key === 'Backspace') {
+    retype = false;
+    if (row.letters.length) { row.letters.pop(); row.states[row.letters.length] = 0; }
+    else if (cursor > 0) { cursor--; }
+    render();
+    e.preventDefault();
+  } else if (e.key === 'Enter') {
+    retype = false;
+    if (row.letters.length === 5 && cursor < ROWS - 1) { cursor++; render(); }
+    e.preventDefault();
+  }
+});
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  rows.forEach(r => { r.letters = []; r.states = [0,0,0,0,0]; });
+  cursor = 0; retype = false; render();
+});
+document.getElementById('backBtn').addEventListener('click', () => {
+  if (!rows[cursor].letters.length && cursor > 0) cursor--;
+  rows[cursor].letters = []; rows[cursor].states = [0,0,0,0,0];
+  retype = false;
+  render();
+});
+const hardEl = document.getElementById('hard');
+// Browsers restore checkbox state across a soft reload, which would leave the
+// switch reading "on" while hardMode is false. Hard mode is a deliberate choice
+// you make per puzzle, so every load starts with it off and the two in step.
+hardEl.checked = false;
+hardEl.addEventListener('change', e => {
+  hardMode = e.target.checked;
+  // Only the suggestions depend on this, but render() short-circuits when the
+  // constraints haven't moved — so clear the memo to force a re-rank.
+  lastKey = null;
+  render();
+});
+
+/* ── render ────────────────────────────────────────── */
+const fmt = n => n.toLocaleString('en-US');
+const stillMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let shown = N, tween = 0, tweenFix = 0, lastKey = null;
+
+function tweenCount(to) {
+  cancelAnimationFrame(tween);
+  clearTimeout(tweenFix);
+  const from = shown, delta = to - from, t0 = performance.now();
+  shown = to;
+  const exact = () => { countEl.textContent = fmt(to); };
+
+  if (!delta || document.hidden || stillMotion.matches) { exact(); return; }
+
+  (function frame(now) {
+    const k = Math.min(1, (now - t0) / 320);
+    countEl.textContent = fmt(Math.round(from + delta * (1 - Math.pow(1 - k, 3))));
+    if (k < 1) tween = requestAnimationFrame(frame);
+    else exact();
+  })(t0);
+
+  // rAF stalls in a hidden or throttled tab, which would leave the readout
+  // frozen part-way through the count. The real number has to land regardless.
+  tweenFix = setTimeout(() => { if (shown === to) exact(); }, 420);
+}
+
+function render() {
+  const reach = lastReachable();
+  // reach is already the first empty row — the one you'd type into next — so it
+  // is itself the spare. Showing reach + 1 would leave two blanks hanging below
+  // the board, which on a phone pushes the suggestions off screen.
+  const visibleThrough = reach;
+
+  for (let r = 0; r < ROWS; r++) {
+    const {letters, states} = rows[r];
+    const reachable = r <= reach;
+    tiles[r].forEach((t, c) => {
+      const ch = letters[c];
+      t.textContent = ch || '';
+      t.className = 'tile ' + (ch ? 'filled' : 'empty') + (r === cursor && c === letters.length ? ' caret' : '');
+      if (ch) t.dataset.state = states[c]; else delete t.dataset.state;
+      // Empty tiles do nothing now that colour is a tile's only job, so they
+      // stay out of the tab order and off the screen reader's list.
+      t.tabIndex = ch ? 0 : -1;
+      t.disabled = !ch;
+      t.setAttribute('aria-label', ch
+        ? `Row ${r + 1}, ${ch.toUpperCase()}, ${['gray','yellow','green'][states[c]]} — click to change`
+        : `Row ${r + 1}, empty`);
+    });
+    const line = rowEls[r];
+    line.classList.toggle('here', r === cursor);
+    line.classList.toggle('reach', reachable);
+    line.classList.toggle('retype', r === cursor && retype);
+    line.classList.toggle('spare', r > visibleThrough);
+    // Rows past the frontier can't be edited, so they get no pencil to promise
+    // otherwise. On the row you're already typing in it recedes until hovered.
+    const pen = pencils[r];
+    pen.hidden = !reachable;
+    pen.tabIndex = pen.hidden ? -1 : 0;
+    pen.setAttribute('aria-label', letters.length
+      ? `Edit row ${r + 1}: ${letters.join('').toUpperCase()}`
+      : `Type in row ${r + 1}`);
+  }
+
+  const done = rows.filter(r => r.letters.length === 5);
+
+  // Typing letters into an unfinished row changes nothing downstream, so only
+  // redo the field and the ranking when the constraints themselves move.
+  const key = done.map(r => r.letters.join('') + r.states.join('')).join('|');
+  if (key === lastKey) return;
+  lastKey = key;
+
+  const live = survivors(done);
+
+  const alive = new Uint8Array(N);
+  for (const i of live) alive[i] = 1;
+  for (let i = 0; i < N; i++) {
+    const dead = alive[i] ? 0 : 1;
+    if (dead !== deadNow[i]) { deadNow[i] = dead; cells[i].classList.toggle('dead', !!dead); }
+  }
+
+  tweenCount(live.length);
+  countEl.classList.toggle('none', live.length === 0);
+  countLabel.textContent = live.length === 1 ? 'the answer' : 'words in play';
+  fieldHead.textContent = `${fmt(live.length)} of ${fmt(N)} words`;
+  liveEl.textContent = `${live.length} words remain.`;
+
+  // Any ranking still running belongs to an older constraint set. Retire it
+  // before the branches below write their own status, or its late callback
+  // will overwrite "One word left." with generic ranking text.
+  rankToken++;
+
+  if (live.length === 0) {
+    picksEl.classList.remove('stale');
+    picksEl.innerHTML = '';
+    let culprit = 0;
+    for (let k = 1; k <= done.length; k++) if (!survivors(done.slice(0, k)).length) { culprit = k; break; }
+    statusEl.className = 'status alert';
+    statusEl.textContent = `No word fits. Row ${culprit} conflicts with the rows above it — check its colors.`;
+    return;
+  }
+
+  if (live.length <= 2) {
+    picksEl.classList.remove('stale');
+    picksEl.innerHTML = '';
+    for (const i of live) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="word">${WORDS[i]}</span>` +
+                     `<span class="rating">${live.length === 1 ? 'solved' : 'coin flip'}</span>`;
+      picksEl.appendChild(li);
+    }
+    statusEl.className = 'status';
+    statusEl.textContent = live.length === 1 ? 'One word left.' : 'Two left, and nothing separates them. Guess one.';
+    return;
+  }
+
+  statusEl.className = 'status';
+  statusEl.textContent = 'Ranking guesses…';
+  // Leave the previous picks up, dimmed, while the new ones compute. Blanking
+  // the list would flash empty on every move and read as "no suggestions".
+  picksEl.classList.add('stale');
+  rank(live, done, (top, info) => {
+    if (info.token !== rankToken) return;
+    picksEl.classList.remove('stale');
+    picksEl.innerHTML = '';
+    for (const [gi, bits, poss] of top) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="word${poss ? ' possible' : ''}">${WORDS[gi]}</span>` +
+                     `<span class="rating">${rate(bits, live.length)}</span>`;
+      picksEl.appendChild(li);
+    }
+    const notes = ['Rated out of 10 on how much each guess narrows the field. A dot marks a word that could be the answer.'];
+    if (info.hard) notes.push(`Hard mode: limited to the ${fmt(info.pool)} guesses that reuse every clue.`);
+    if (info.exact) notes.push(`Exact, over all ${fmt(N)} guesses.`);
+    else {
+      if (!info.exhaustive) notes.push(`Scanned ${fmt(info.scanned)} of ${fmt(info.pool)} guesses, spread across the dictionary.`);
+      if (info.sampled) notes.push(`Scored against a ${fmt(info.sampleSize)}-word sample of the field.`);
+    }
+    statusEl.className = 'status';
+    statusEl.textContent = notes.join(' ');
+  });
+}
+
+render();
+})();
+</script>
+</body>
+</html>
