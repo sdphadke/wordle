@@ -64,6 +64,10 @@ button{font:inherit;color:inherit;background:none;border:none;padding:0}
 .readout .count.none{color:var(--ink-faint)}
 
 .body{display:grid;grid-template-columns:minmax(20rem,25rem) 1fr;flex:1}
+/* Author display rules override the UA's [hidden]{display:none}, so without
+   this a failed word-list load would leave the empty app shell visible under
+   the error message. */
+.body[hidden]{display:none}
 .rail{border-right:1px solid var(--line);padding:1.5rem clamp(1rem,4vw,2rem) 2.5rem}
 .field-pane{padding:1.5rem clamp(1rem,4vw,2rem) 3rem;min-width:0}
 
@@ -76,7 +80,19 @@ h2 .unit{float:right;font-weight:400;letter-spacing:.1em}
 
 /* Padding on the line, not margin between lines, so the hover tint has
    something to fill without the rows drifting out of line with the header. */
-.rows{display:flex;flex-direction:column;gap:.1rem}
+.rows{display:flex;flex-direction:column;gap:.1rem;position:relative}
+/* Invisible, but genuinely tappable -- display:none, visibility:hidden and
+   readonly would each stop a phone from opening its keyboard, and so would
+   pointer-events:none: iOS only raises the keyboard for a field the tap can
+   actually land on, which is why this one sits over the row's empty tiles as
+   the real tap target. 16px keeps iOS from zooming the page when it focuses. */
+.capture{
+  position:absolute;left:0;width:100%;height:2.5rem;
+  opacity:.01;pointer-events:auto;
+  border:0;padding:0;margin:0;background:transparent;
+  color:transparent;caret-color:transparent;font-size:16px;
+}
+.capture:focus{outline:none}
 .rowline{
   display:flex;align-items:center;gap:.55rem;max-width:21.5rem;
   padding:.15rem .3rem;margin:0 -.3rem;border-radius:4px;
@@ -213,8 +229,16 @@ h2 .unit{float:right;font-weight:400;letter-spacing:.1em}
   <main class="body" id="app" hidden>
     <section class="rail">
       <h2>Your guesses</h2>
-      <p class="hint">Type a word, then click each tile to mark it gray, yellow, or green. Use the pencil to change a row's letters.</p>
-      <div class="rows" id="rows"></div>
+      <p class="hint">Tap a row to type a word, then tap each tile to mark it gray, yellow, or green. The pencil jumps back to a row to change its letters.</p>
+      <div class="rows" id="rows">
+        <!-- Letters arrive through this field, not through the tiles. It sits
+             invisibly over the empty tiles of the row being typed, so the tap
+             that means "type here" lands on the field itself -- the one thing
+             a phone will reliably raise its keyboard for. -->
+        <input class="capture" id="capture" type="text" inputmode="text"
+               autocomplete="off" autocorrect="off" autocapitalize="off"
+               spellcheck="false" aria-label="Type your guess">
+      </div>
       <div class="controls">
         <button class="textbtn" id="clearBtn">Start over</button>
         <button class="textbtn" id="backBtn">Undo row</button>
@@ -502,6 +526,7 @@ const PENCIL = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="tru
   <path d="M11.2 2.3a1.1 1.1 0 0 1 1.6 0l.9.9a1.1 1.1 0 0 1 0 1.6L5.4 12.9l-3 .7.7-3z"/></svg>`;
 
 const rowsEl = document.getElementById('rows');
+const capture = document.getElementById('capture');
 const tiles = [];
 const rowEls = [];
 const pencils = [];
@@ -527,6 +552,12 @@ for (let r = 0; r < ROWS; r++) {
   pen.addEventListener('click', () => editRow(r));
   line.appendChild(row);
   line.appendChild(pen);
+  // Tapping the blank part of a row starts typing there. A letter tile keeps its
+  // own job -- cycling its colour -- so taps that land on one are left alone.
+  line.addEventListener('click', e => {
+    if (e.target.closest('.pencil') || e.target.closest('.tile.filled')) return;
+    editRow(r);
+  });
   tiles.push(rt);
   rowEls.push(line);
   pencils.push(pen);
@@ -582,7 +613,54 @@ function editRow(r) {
   cursor = r;
   retype = rows[r].letters.length === 5;
   render();
+  focusCapture();
 }
+
+// Must run inside the tap that asked for it: iOS ignores focus() from a timeout
+// or a promise, and silently declines to raise the keyboard.
+function focusCapture() {
+  syncCapture();
+  capture.focus({preventScroll: true});
+}
+
+// The field mirrors the row being typed, which is what makes backspace, swipe
+// typing and autocorrect work without special cases -- the row just follows the
+// value. An armed retype mirrors empty so the first letter starts the row over.
+function syncCapture() {
+  capture.value = retype ? '' : rows[cursor].letters.join('');
+}
+
+/* Letters come from the field's own input event rather than from keystrokes.
+   Android keyboards report letter keys as "Unidentified" with keyCode 229, so
+   keydown cannot be trusted on a phone; the resulting value always can. */
+capture.addEventListener('input', () => {
+  const clean = capture.value.toLowerCase().replace(/[^a-z]/g, '');
+  const row = rows[cursor];
+  // A full row that grows past five rolls onto the next one, matching what
+  // typing past a full row does on a physical keyboard.
+  if (clean.length > 5 && row.letters.length === 5 &&
+      cursor < ROWS - 1 && !rows[cursor + 1].letters.length) {
+    cursor++;
+    rows[cursor].letters = [...clean.slice(5, 10)];
+    rows[cursor].states = [0, 0, 0, 0, 0];
+  } else {
+    const next = [...clean.slice(0, 5)];
+    // Colours belong to letters. Any position the shrinking value gave up loses
+    // the colour that was sitting on it.
+    for (let i = next.length; i < 5; i++) row.states[i] = 0;
+    row.letters = next;
+  }
+  retype = false;
+  // Write the cleaned string back so a stray space or digit can't leave the
+  // field holding something the board never took. Only when it actually differs,
+  // so an ordinary keystroke doesn't get its caret yanked to the end.
+  const mirror = rows[cursor].letters.join('');
+  if (capture.value !== mirror) capture.value = mirror;
+  render();
+  // The word is complete: drop the keyboard so the tiles you now need to tap
+  // aren't hidden behind it.
+  if (rows[cursor].letters.length === 5) capture.blur();
+});
 
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -590,39 +668,50 @@ document.addEventListener('keydown', e => {
   if (e.target.classList && e.target.classList.contains('tile') &&
       (e.key === 'Enter' || e.key === ' ')) return;
   const row = rows[cursor];
+  // With the capture field focused, letters and ordinary backspace are the input
+  // event's business -- handling them here too would enter each one twice.
+  // Backspace on an empty field is the exception: nothing changes, so no input
+  // event fires, and the jump to the previous row would be lost.
+  if (e.target === capture) {
+    const navOnly = e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter' ||
+                    (e.key === 'Backspace' && capture.value === '');
+    if (!navOnly) return;
+  }
   if (/^[a-zA-Z]$/.test(e.key)) {
     if (retype) { row.letters = []; row.states = [0,0,0,0,0]; retype = false; }
     // Typing past a full row rolls onto the next one, so Enter is optional.
     else if (row.letters.length === 5 && cursor < ROWS - 1 && !rows[cursor + 1].letters.length) cursor++;
     const target = rows[cursor];
-    if (target.letters.length < 5) { target.letters.push(e.key.toLowerCase()); render(); }
+    if (target.letters.length < 5) { target.letters.push(e.key.toLowerCase()); render(); syncCapture(); }
     e.preventDefault();
   } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
     const to = cursor + (e.key === 'ArrowDown' ? 1 : -1);
-    if (to >= 0 && to <= lastReachable()) { cursor = to; retype = false; render(); }
+    if (to >= 0 && to <= lastReachable()) { cursor = to; retype = false; render(); syncCapture(); }
     e.preventDefault();
   } else if (e.key === 'Backspace') {
     retype = false;
     if (row.letters.length) { row.letters.pop(); row.states[row.letters.length] = 0; }
     else if (cursor > 0) { cursor--; }
     render();
+    syncCapture();
     e.preventDefault();
   } else if (e.key === 'Enter') {
     retype = false;
-    if (row.letters.length === 5 && cursor < ROWS - 1) { cursor++; render(); }
+    if (row.letters.length === 5 && cursor < ROWS - 1) { cursor++; render(); syncCapture(); }
     e.preventDefault();
   }
 });
 
 document.getElementById('clearBtn').addEventListener('click', () => {
   rows.forEach(r => { r.letters = []; r.states = [0,0,0,0,0]; });
-  cursor = 0; retype = false; render();
+  cursor = 0; retype = false; render(); syncCapture();
 });
 document.getElementById('backBtn').addEventListener('click', () => {
   if (!rows[cursor].letters.length && cursor > 0) cursor--;
   rows[cursor].letters = []; rows[cursor].states = [0,0,0,0,0];
   retype = false;
   render();
+  syncCapture();
 });
 const hardEl = document.getElementById('hard');
 // Browsers restore checkbox state across a soft reload, which would leave the
@@ -678,13 +767,14 @@ function render() {
       t.textContent = ch || '';
       t.className = 'tile ' + (ch ? 'filled' : 'empty') + (r === cursor && c === letters.length ? ' caret' : '');
       if (ch) t.dataset.state = states[c]; else delete t.dataset.state;
-      // Empty tiles do nothing now that colour is a tile's only job, so they
-      // stay out of the tab order and off the screen reader's list.
+      // An empty tile is now a tap target for "start typing in this row", so it
+      // can't be disabled -- a disabled button drops the tap instead of letting
+      // it reach the row. It stays out of the tab order; the pencil is the
+      // keyboard route to the same thing.
       t.tabIndex = ch ? 0 : -1;
-      t.disabled = !ch;
       t.setAttribute('aria-label', ch
         ? `Row ${r + 1}, ${ch.toUpperCase()}, ${['gray','yellow','green'][states[c]]} — click to change`
-        : `Row ${r + 1}, empty`);
+        : `Type in row ${r + 1}`);
     });
     const line = rowEls[r];
     line.classList.toggle('here', r === cursor);
@@ -700,6 +790,22 @@ function render() {
       ? `Edit row ${r + 1}: ${letters.join('').toUpperCase()}`
       : `Type in row ${r + 1}`);
   }
+
+  // Park the capture field over the row being typed, sized to its empty tiles
+  // so the only taps it intercepts are the ones that mean "type here" -- a
+  // tile holding a letter keeps its tap. Being the real tap target is what
+  // makes a phone raise its keyboard; the rowline tap below is the backup, and
+  // an armed retype widens the field so that backup focus lands on something
+  // real. Invisible either way, so iOS has nowhere to scroll on focus.
+  const active = rowEls[cursor];
+  const at = tiles[cursor];
+  const k = retype ? 0 : rows[cursor].letters.length;
+  const left = k < 5 ? at[k].offsetLeft : at[4].offsetLeft + at[4].offsetWidth;
+  const right = at[4].offsetLeft + at[4].offsetWidth;
+  capture.style.top = active.offsetTop + 'px';
+  capture.style.left = left + 'px';
+  capture.style.width = Math.max(0, right - left) + 'px';
+  capture.style.height = (active.offsetHeight || 40) + 'px';
 
   const done = rows.filter(r => r.letters.length === 5);
 
